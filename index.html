@@ -1388,6 +1388,50 @@ if (
    ORIGINAL PLACEHOLDER LOGIC
 ========================================================= */
 
+function fillPlaceholders(xml, values) {
+
+    const escapeXml = v => v
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    const textNode = /(<w:t(?: [^>]*)?(?<!\/)>)([^<]*)(<\/w:t>)/g;
+
+    return xml.replace(/<w:p(?: [^>]*)?(?<!\/)>[\s\S]*?<\/w:p>/g, paragraph => {
+
+        const texts = Array.from(paragraph.matchAll(textNode), m => m[2]);
+        const found = Array.from(texts.join('').matchAll(/\[([A-Z0-9_]+)\]/g))
+            .filter(m => m[1] in values);
+
+        if (!found.length) return paragraph;
+
+        const starts = [];
+        texts.reduce((pos, t) => { starts.push(pos); return pos + t.length; }, 0);
+
+        // Work backwards so earlier positions stay correct.
+        for (const m of found.reverse()) {
+            const from = m.index, to = from + m[0].length;
+            const value = escapeXml(String(values[m[1]]))
+                .replace(/\r?\n/g, '</w:t><w:br/><w:t xml:space="preserve">');
+
+            for (let i = texts.length - 1; i >= 0; i--) {
+                const start = starts[i], end = start + texts[i].length;
+                if (end <= from || start >= to) continue;
+                const head = start <= from ? texts[i].slice(0, from - start) + value : '';
+                const tail = end > to ? texts[i].slice(to - start) : '';
+                texts[i] = head + tail;
+            }
+        }
+
+        let i = 0;
+        return paragraph.replace(textNode, (match, open, text, close) => {
+            if (!open.includes('xml:space')) open = open.replace('<w:t', '<w:t xml:space="preserve"');
+            return open + texts[i++] + close;
+        });
+    });
+}
+
+
 async function generateDoc() {
 
     const fileInput =
@@ -1538,70 +1582,9 @@ async function generateDoc() {
                     await xmlFile.async("string");
 
 
-                content =
-                    content.replace(
-                        /(<w:t[^>]*>)([\s\S]*?)(<\/w:t>)/g,
-                        (match, openTag, text, closeTag) => {
-                            return openTag + text + closeTag;
-                        }
-                    );
-
-
-                content =
-                    content.replace(
-                        /\s*(?:<[^>]+>)*\s*([A-Z0-9_]+)\s*(?:<[^>]+>)*\s*/g,
-                        '[$1]'
-                    );
-
-
-                for (
-                    const key of Object.keys(replacements)
-                ) {
-
-                    const brokenRegex =
-                        new RegExp(
-                            '\\\\s*' +
-                            key
-                                .split('')
-                                .join('(?:<[^>]+>)*') +
-                            '\\s*\\',
-                            'g'
-                        );
-
-
-                    content =
-                        content.replace(
-                            brokenRegex,
-                            `[${key}]`
-                        );
-
-                }
-
-
-                for (
-                    const [key, value]
-                    of Object.entries(replacements)
-                ) {
-
-                    const safeValue =
-                        String(value)
-                            .replace(/&/g, '&amp;')
-                            .replace(/</g, '&lt;')
-                            .replace(/>/g, '&gt;')
-                            .replace(/"/g, '&quot;')
-                            .replace(/'/g, '&apos;');
-
-
-                    const targetKey =
-                        `[${key}]`;
-
-
-                    content =
-                        content
-                            .split(targetKey)
-                            .join(safeValue);
-
-                }
+                // Word often splits [FIELD] into several pieces, so match on
+                // each paragraph's combined text, then write back into the pieces.
+                content = fillPlaceholders(content, replacements);
 
 
                 zip.file(
